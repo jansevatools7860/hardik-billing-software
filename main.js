@@ -533,23 +533,65 @@ registerTrustedHandler('print:html', async (_event, payload = {}) => {
   let printWindow = null;
   try {
     printWindow = new BrowserWindow({
-      show: true, width: 900, height: 700, autoHideMenuBar: true,
+      show: true,
+      width: 1000,
+      height: 800,
+      autoHideMenuBar: true,
+      backgroundColor: '#ffffff',
       parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true }
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true
+      }
     });
+
+    // Wait for Chromium to finish parsing the document before opening the native
+    // print dialog. This avoids blank/partially laid-out previews in Electron.
     await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    if (printWindow.isDestroyed()) throw new Error('Print window was closed before it was ready.');
+
+    await printWindow.webContents.executeJavaScript(`(async () => {
+      try {
+        if (document.fonts && document.fonts.ready) await document.fonts.ready;
+        const images = Array.from(document.images || []);
+        await Promise.all(images.map(img => {
+          if (img.complete) return Promise.resolve();
+          return new Promise(resolve => {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+            setTimeout(resolve, 4000);
+          });
+        }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return true;
+      } catch (_) { return false; }
+    })()`, true);
+
+    if (printWindow.isDestroyed()) throw new Error('Print window is no longer available.');
     printWindow.show();
-    await new Promise(resolve => setTimeout(resolve, 300));
+    printWindow.focus();
+
     return await new Promise(resolve => {
-      printWindow.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
-        resolve(success ? { success: true } : { success: false, error: String(failureReason || 'Printing was cancelled or failed.') });
+      printWindow.webContents.print({
+        silent: false,
+        printBackground: true,
+        deviceName: '',
+        margins: { marginType: 'default' }
+      }, (success, failureReason) => {
+        resolve(success
+          ? { success: true }
+          : { success: false, error: String(failureReason || 'Printing was cancelled or failed.') });
       });
     });
   } catch (err) {
     console.error('Native print failed:', err);
     return { success: false, error: String(err && err.message || err).slice(0, 300) };
   } finally {
-    if (printWindow && !printWindow.isDestroyed()) { try { printWindow.close(); } catch (_) {} }
+    if (printWindow && !printWindow.isDestroyed()) {
+      try { printWindow.close(); } catch (_) {}
+    }
   }
 });
 
