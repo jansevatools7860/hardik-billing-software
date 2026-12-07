@@ -526,6 +526,33 @@ function createWindow() {
   Menu.setApplicationMenu(null);
 }
 
+// ─── Native print support for Electron (isolated print window) ───
+registerTrustedHandler('print:html', async (_event, payload = {}) => {
+  const html = payload && typeof payload.html === 'string' ? payload.html : '';
+  if (!html || html.length > 2_000_000) return { success: false, error: 'Print document is empty or too large.' };
+  let printWindow = null;
+  try {
+    printWindow = new BrowserWindow({
+      show: true, width: 900, height: 700, autoHideMenuBar: true,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true }
+    });
+    await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    printWindow.show();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return await new Promise(resolve => {
+      printWindow.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
+        resolve(success ? { success: true } : { success: false, error: String(failureReason || 'Printing was cancelled or failed.') });
+      });
+    });
+  } catch (err) {
+    console.error('Native print failed:', err);
+    return { success: false, error: String(err && err.message || err).slice(0, 300) };
+  } finally {
+    if (printWindow && !printWindow.isDestroyed()) { try { printWindow.close(); } catch (_) {} }
+  }
+});
+
 // ─── Register all IPC handlers ───
 registerTrustedHandler('license:verify', async (_event, payload = {}) => {
   return verifyLicenseOnline(payload.key, payload.mobile);

@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveBackupFile: (opts) =>
     safeInvoke('fs:saveBackupFile', opts),
 
+  // ─── NATIVE PRINT ───────────────────────────────────────────────
+  printHtml: (html) => safeInvoke('print:html', { html }),
+
   // ─── SOFTWARE UPDATER ──────────────────────────────────────────
   checkForUpdates: () =>
     safeInvoke('update:check'),
