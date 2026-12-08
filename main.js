@@ -19,7 +19,7 @@ if (app.isPackaged) {
   const argvToCheck = [...process.argv, ...process.execArgv];
   const nodeOptions = String(process.env.NODE_OPTIONS || '');
   const blocked = argvToCheck.some(hasDebugArg) ||
-    DEBUG_SWITCHES.some(flag => new RegExp(`(?:^|\\s)--${flag}(?:=|\\s|$)`).test(nodeOptions));
+    DEBUG_SWITCHES.some(flag => new RegExp(`(?:^|\s)--${flag}(?:=|\s|$)`).test(nodeOptions));
   if (blocked) {
     console.error('Blocked: debugging switches are disabled in production.');
     app.quit();
@@ -529,15 +529,70 @@ function createWindow() {
 // ─── Native print support for Electron (isolated print window) ───
 registerTrustedHandler('print:html', async (_event, payload = {}) => {
   const html = payload && typeof payload.html === 'string' ? payload.html : '';
-  if (!html || html.length > 2_000_000) return { success: false, error: 'Print document is empty or too large.' };
+  if (!html || html.length > 2_000_000) {
+    return { success: false, error: 'Print document is empty or too large.' };
+  }
+
   let printWindow = null;
   try {
+    // Electron's native Windows print dialog does not provide Chromium's
+    // browser-style preview. Show an in-app document preview first instead.
+    // Remove only auto-print scripts so the user can inspect the document
+    // before choosing Print from the preview toolbar.
+    let previewHtml = html.replace(
+      /<script\b[^>]*>[\s\S]*?(?:window\s*\.\s*print\s*\(|\bwindow\s*\.\s*onload[\s\S]*?print\s*\()[\s\S]*?<\/script\s*>/gi,
+      ''
+    );
+
+    const toolbar = `
+      <style>
+        #hardik-preview-toolbar {
+          position: sticky; top: 0; z-index: 2147483000;
+          display: flex; justify-content: center; gap: 12px;
+          padding: 12px; margin: 0 0 18px;
+          background: #172554; color: #fff;
+          font: 14px Arial, sans-serif;
+          box-shadow: 0 2px 8px rgba(0,0,0,.18);
+        }
+        #hardik-preview-toolbar button {
+          border: 0; border-radius: 6px; padding: 9px 22px;
+          font: 600 14px Arial, sans-serif; cursor: pointer;
+        }
+        #hardik-preview-print { background: #16a34a; color: white; }
+        #hardik-preview-close { background: #e5e7eb; color: #111827; }
+        @media print {
+          #hardik-preview-toolbar { display: none !important; }
+          body { margin: 0 !important; }
+        }
+      </style>
+      <div id="hardik-preview-toolbar">
+        <button id="hardik-preview-print" type="button">🖨 Print</button>
+        <button id="hardik-preview-close" type="button">✕ Close</button>
+      </div>
+      <script>
+        document.getElementById('hardik-preview-print').addEventListener('click', () => {
+          window.focus();
+          window.print();
+        });
+        document.getElementById('hardik-preview-close').addEventListener('click', () => window.close());
+      </script>`;
+
+    if (/<body\b[^>]*>/i.test(previewHtml)) {
+      previewHtml = previewHtml.replace(/<body\b([^>]*)>/i, match => match + toolbar);
+    } else {
+      previewHtml = '<!doctype html><html><head><meta charset="UTF-8"></head><body>' +
+        toolbar + previewHtml + '</body></html>';
+    }
+
     printWindow = new BrowserWindow({
-      show: true,
-      width: 1000,
-      height: 800,
+      show: false,
+      width: 1050,
+      height: 850,
+      minWidth: 700,
+      minHeight: 550,
+      title: 'Hardik Billing Software - Print Preview',
       autoHideMenuBar: true,
-      backgroundColor: '#ffffff',
+      backgroundColor: '#e5e7eb',
       parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
       webPreferences: {
         nodeIntegration: false,
@@ -547,51 +602,35 @@ registerTrustedHandler('print:html', async (_event, payload = {}) => {
       }
     });
 
-    // Wait for Chromium to finish parsing the document before opening the native
-    // print dialog. This avoids blank/partially laid-out previews in Electron.
-    await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-    if (printWindow.isDestroyed()) throw new Error('Print window was closed before it was ready.');
+    await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(previewHtml));
+    if (printWindow.isDestroyed()) throw new Error('Print preview was closed before it was ready.');
 
     await printWindow.webContents.executeJavaScript(`(async () => {
       try {
         if (document.fonts && document.fonts.ready) await document.fonts.ready;
-        const images = Array.from(document.images || []);
-        await Promise.all(images.map(img => {
+        await Promise.all(Array.from(document.images || []).map(img => {
           if (img.complete) return Promise.resolve();
           return new Promise(resolve => {
             img.addEventListener('load', resolve, { once: true });
             img.addEventListener('error', resolve, { once: true });
-            setTimeout(resolve, 4000);
+            setTimeout(resolve, 5000);
           });
         }));
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return true;
-      } catch (_) { return false; }
+      } catch (_) {}
+      return true;
     })()`, true);
 
-    if (printWindow.isDestroyed()) throw new Error('Print window is no longer available.');
+    if (printWindow.isDestroyed()) throw new Error('Print preview is no longer available.');
     printWindow.show();
     printWindow.focus();
-
-    return await new Promise(resolve => {
-      printWindow.webContents.print({
-        silent: false,
-        printBackground: true,
-        deviceName: '',
-        margins: { marginType: 'default' }
-      }, (success, failureReason) => {
-        resolve(success
-          ? { success: true }
-          : { success: false, error: String(failureReason || 'Printing was cancelled or failed.') });
-      });
-    });
+    return { success: true, preview: true };
   } catch (err) {
-    console.error('Native print failed:', err);
-    return { success: false, error: String(err && err.message || err).slice(0, 300) };
-  } finally {
+    console.error('Print preview failed:', err);
     if (printWindow && !printWindow.isDestroyed()) {
       try { printWindow.close(); } catch (_) {}
     }
+    return { success: false, error: String(err && err.message || err).slice(0, 300) };
   }
 });
 
@@ -645,7 +684,7 @@ registerTrustedHandler('fs:saveBackupFile', async (_event, opts = {}) => {
   const { directory, fileName, content } = opts;
   if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('बैकअप फोल्डर अमान्य है।');
   if (typeof fileName !== 'string' || !fileName.trim()) throw new Error('फाइल का नाम अमान्य है।');
-  const safeFileName = path.basename(fileName).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 150);
+  const safeFileName = path.basename(fileName).replace(/[<>:"/\|?*\x00-\x1F]/g, '_').slice(0, 150);
   if (!safeFileName || safeFileName === '.' || safeFileName === '..') throw new Error('फाइल का नाम अमान्य है।');
   const targetDir = path.resolve(directory);
   const filePath = path.join(targetDir, safeFileName);
